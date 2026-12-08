@@ -915,7 +915,7 @@ async function renderPolar() {
         h("p", { class: "muted", text: "Se te redirigirá a flow.polar.com para autorizar acceso de lectura a tus entrenos (accesslink.read_all). El token no expira y puedes revocarlo en Polar → Ajustes." }),
         h("div", { style: "margin-top:12px" }, btn)),
       h("div", { class: "card panel" }, h("h2", { text: "Cómo funciona" }),
-        h("ul", {}, h("li", { text: "Autorizas una vez." }), h("li", { text: "Cumbre lista tus últimos 30 días de entrenos." }), h("li", { text: "Importas los que tienen ruta GPS → se crea un vídeo como si hubieras subido el GPX." }))));
+        h("ul", {}, h("li", { text: "Autorizas una vez." }), h("li", { text: "Cumbre lista tus últimos 30 días de entrenos." }), h("li", { text: "Importas los que tienen ruta GPS → se guarda como ruta con sus métricas y perfil. El vídeo lo creas después." }))));
     return;
   }
 
@@ -946,7 +946,7 @@ async function renderPolar() {
           h("td", {}, isDone ? h("span", { class: "badge plain", text: "Importado" }) : h("span", { class: "badge", text: "Nuevo" })),
           h("td", {}, isDone ? h("span", { class: "muted", text: "—" }) : h("button", { class: "btn small", text: "Importar", onclick: async (ev) => {
             const btn = ev.target; btn.disabled = true; btn.textContent = "Importando…";
-            try { const r = await api(`/polar/import/${e.id}`, { method: "POST" }); toast(`Vídeo creado: ${r.title}`); e.already_imported = true; load(); } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Importar"; }
+            try { const r = await api(`/polar/import/${e.id}`, { method: "POST" }); toast(`Ruta importada: ${r.title}`); e.already_imported = true; load(); } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Importar"; }
           }}))
         );
       });
@@ -958,7 +958,7 @@ async function renderPolar() {
     syncBtn.disabled = true; syncBtn.textContent = "Sincronizando…";
     try {
       const r = await api("/polar/sync?limit=20&only_with_route=true", { method: "POST" });
-      toast(`Sincronizados: ${r.imported} nuevos, ${r.skipped_already_imported} ya importados, ${r.failed} fallos`);
+      toast(`Importadas ${r.imported} rutas, ${r.skipped_already_imported} ya importadas, ${r.failed} fallos`);
       if (r.imported) setTimeout(()=> navigate("routes"), 800);
       load();
     } catch (e) { toast(e.message, true); }

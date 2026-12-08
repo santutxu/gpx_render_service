@@ -176,8 +176,21 @@ def polar_exercises(
         ))
     return out
 
+def _get_route_store():
+    from ..config import get_settings as _gs
+    from ..routes_store import RouteStore
+    from pathlib import Path as _P
+    s = _gs()
+    return RouteStore(s.db_path)
+
+def _get_routes_dir():
+    from ..config import get_settings as _gs
+    s = _gs()
+    d = s.output_dir
+    return (d.parent / "routes" if "gpx_render_output" in str(d) else d / "routes")
+
 def _import_one(store: PolarStore, user: Principal, polar_exercise_id: str) -> ImportResult:
-    """Descarga GPX y crea Job+Video (síncrono, llamado desde endpoint)."""
+    """Descarga GPX de Polar y crea Ruta (no vídeo)."""
     if user.user_id is None:
         raise HTTPException(status_code=403, detail="No hay cuenta")
     acc = store.get_account(user.user_id)
@@ -188,37 +201,41 @@ def _import_one(store: PolarStore, user: Principal, polar_exercise_id: str) -> I
 
     gpx_bytes = polar_client.download_gpx(acc.access_token, polar_exercise_id)
 
-    # Validar y procesar GPX igual que upload
-    from ..main import store as job_store, pipeline, library
     from ..config import get_settings
+    from ..gpx_processor import process_gpx
+    from ..schemas import RenderOptions
     settings = get_settings()
-    options = RenderOptions()  # defaults 1080p follow; el usuario puede re-renderizar luego
-
-    # process_gpx es sync
+    options = RenderOptions()
     track = process_gpx(gpx_bytes, options, settings)
+
     # Título desde Polar
     title = f"Polar {polar_exercise_id[:8]}"
     try:
-        # intentar extraer sport+fecha del listado para título bonito
         exs = polar_client.list_exercises(acc.access_token, acc.polar_user_id)
         for ex in exs:
             if str(ex.get("id")) == polar_exercise_id:
-                sport = ex.get("sport") or "Polar"
-                date = str(ex.get("startTime") or "")[:10]
+                sport = ex.get("sport") or ex.get("detailed_sport_info") or "Polar"
+                date = str(ex.get("start_time") or ex.get("startTime") or "")[:10]
                 title = f"{sport} {date}" if date else sport
                 break
     except Exception:
         pass
     title = title[:120]
 
-    import uuid as _uuid
-    from ..jobs import Job
-    job_id = _uuid.uuid4().hex
-    job = Job(job_id=job_id, options=options, track=track, title=title, owner=user.name)
-    job_store.add(job)
-    pipeline.submit(job_id)
-    store.mark_imported(user.user_id, polar_exercise_id, job_id)
-    return ImportResult(video_id=job_id, job_id=job_id, polar_exercise_id=polar_exercise_id, title=title)
+    # Guardar como ruta
+    route_store = _get_route_store()
+    routes_dir = _get_routes_dir()
+    routes_dir.mkdir(parents=True, exist_ok=True)
+    route_id = route_store.create(owner=user.name, owner_id=user.user_id, title=title, gpx_path="", metrics=track.metrics.model_dump())
+    gpx_path = routes_dir / f"{route_id}.gpx"
+    gpx_path.write_bytes(gpx_bytes)
+    import sqlite3
+    with sqlite3.connect(route_store.db_path) as con:
+        con.execute("UPDATE routes SET gpx_path=? WHERE route_id=?", (str(gpx_path), route_id))
+        con.commit()
+    # marcar importado con route_id (compat: antes era job_id)
+    store.mark_imported(user.user_id, polar_exercise_id, route_id)
+    return ImportResult(route_id=route_id, polar_exercise_id=polar_exercise_id, title=title, video_id=None, job_id=None)
 
 @router.post("/import/{polar_exercise_id}", response_model=ImportResult)
 def polar_import_one(polar_exercise_id: str, user: Principal = Depends(require_user), store: PolarStore = Depends(get_polar_store)):
@@ -256,7 +273,10 @@ def polar_sync(limit: int = Query(20, ge=1, le=50), only_with_route: bool = True
         try:
             out = _import_one(store, user, eid)
             res.imported += 1
-            res.video_ids.append(out.video_id)
+            if out.route_id:
+                res.route_ids.append(out.route_id)
+            if out.video_id:
+                res.video_ids.append(out.video_id)
         except HTTPException as he:
             if he.status_code == 409:
                 res.skipped_already_imported += 1

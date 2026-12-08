@@ -28,9 +28,11 @@ class SyncResult(BaseModel):
     failed: int = 0
     errors: list[str] = Field(default_factory=list)
     video_ids: list[str] = Field(default_factory=list)
+    route_ids: list[str] = Field(default_factory=list)
 
 class ImportResult(BaseModel):
-    video_id: str
-    job_id: str
+    video_id: str | None = None
+    job_id: str | None = None
+    route_id: str | None = None
     polar_exercise_id: str
     title: str
