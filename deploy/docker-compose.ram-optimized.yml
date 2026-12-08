@@ -1,0 +1,75 @@
+# docker-compose.ram-optimized.yml — Alternativa Docker para VPS 826 MiB
+# Uso: docker compose -f deploy/docker-compose.ram-optimized.yml up -d
+#
+# Si usas Docker en 826 MB, este compose limita RAM y CPU para evitar OOM del host.
+# Recomendación: en 826 MB es mejor systemd nativo (deploy.sh) — Docker añade ~100 MB overhead.
+# Usa este compose solo si tu VPS ya usa Docker para otros servicios.
+
+services:
+  gpxrender:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: gpxrender:ram-optimized
+    container_name: gpxrender
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"  # solo localhost, Nginx delante
+    volumes:
+      - gpx_data:/data
+    env_file:
+      - ../.env  # o ./env.example si aún no existe .env
+    environment:
+      # Overrides optimizados para 826 MiB (prevalecen sobre .env si se definen aquí)
+      GPX_MAX_CONCURRENT_RENDERS: 1
+      GPX_MAX_QUEUED_RENDERS: 2
+      GPX_IMAGERY_MAX_PX: 2048
+      GPX_TERRAIN_MESH_MAX: 180
+      GPX_FFMPEG_PRESET: ultrafast
+      GPX_FFMPEG_CRF: 23
+      GPX_MIN_VIDEO_SECONDS: 12
+      GPX_MAX_VIDEO_SECONDS: 45
+      GPX_CINEMATIC_ENABLED: 0
+    # ── Límites de recursos (clave para 826 MiB) ──────────────────────
+    deploy:
+      resources:
+        limits:
+          cpus: '0.90'       # 90% de 1 CPU
+          memory: 700M       # deja 126 MB para OS/docker
+        reservations:
+          memory: 300M
+    # Healthcheck ligero
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # Nginx opcional (si no tienes Nginx en el host)
+  # Descomenta para usar Nginx en Docker en lugar de Nginx del host.
+  # nginx:
+  #   image: nginx:alpine
+  #   container_name: gpx_nginx
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx/cumbre.conf:/etc/nginx/conf.d/default.conf:ro
+  #     - /etc/letsencrypt:/etc/letsencrypt:ro
+  #     - gpx_nginx_cache:/var/cache/nginx
+  #   depends_on:
+  #     gpxrender:
+  #       condition: service_healthy
+
+volumes:
+  gpx_data:
+    driver: local
+  # gpx_nginx_cache:
+  #   driver: local

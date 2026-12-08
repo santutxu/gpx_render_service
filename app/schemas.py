@@ -286,6 +286,20 @@ class ApiKeyCreated(ApiKeyInfo):
     key: str
 
 
+class RouteInfo(BaseModel):
+    route_id: str
+    title: str
+    owner: str | None = None
+    created_at: datetime
+    metrics: TrackMetrics
+    gpx_url: str | None = None
+    has_video: bool = False
+    last_video_id: str | None = None
+
+class RouteList(BaseModel):
+    total: int
+    items: list[RouteInfo]
+
 class ErrorResponse(BaseModel):
     """Cuerpo estándar de error."""
 

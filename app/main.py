@@ -47,6 +47,8 @@ from .schemas import (
     AuthConfig,
     PasswordChange,
     RegisterRequest,
+    RouteInfo,
+    RouteList,
     CameraStyle,
     ErrorResponse,
     JobInfo,
@@ -72,6 +74,10 @@ store = JobStore()
 auth = get_auth_manager()  # valida la configuración de claves al arrancar
 library = VideoLibrary(settings.output_dir)
 pipeline = RenderPipeline(store, settings, library)
+from .routes_store import RouteStore
+route_store = RouteStore(settings.db_path)
+ROUTES_DIR = settings.output_dir.parent / "routes" if "gpx_render_output" in str(settings.output_dir) else settings.output_dir / "routes"
+ROUTES_DIR.mkdir(parents=True, exist_ok=True)
 
 _CHUNK = 1024 * 1024
 #: Antigüedad a partir de la cual un ``.mp4.part`` se considera huérfano de un arranque anterior.
@@ -419,6 +425,164 @@ async def download_video(job_id: str, user: Principal = Depends(require_user)) -
         raise HTTPException(status_code=409, detail=f"El vídeo no está disponible (estado: {job.status.value}).")
     return FileResponse(job.video_path, media_type="video/mp4", filename=f"{job_id}.mp4")
 
+
+# --------------------------------------------------------------------------- #
+# Rutas: guardar GPX sin renderizar
+# --------------------------------------------------------------------------- #
+def _sanitize_title(title: str | None, fallback: str | None) -> str:
+    t = (title or "").strip() or (fallback or "").strip()
+    t = t.replace(".gpx","").replace("_"," ").replace("-"," ").strip()
+    return t[:120] if t else "Ruta sin título"
+
+def _route_info(row: dict, request: Request) -> RouteInfo:
+    import json as _j
+    m = _j.loads(row["metrics_json"])
+    from .schemas import TrackMetrics
+    return RouteInfo(
+        route_id=row["route_id"],
+        title=row["title"],
+        owner=row["owner"],
+        created_at=row["created_at"],
+        metrics=TrackMetrics(**m),
+        gpx_url=str(request.url_for("download_route_gpx", route_id=row["route_id"])),
+        has_video=bool(row["has_video"]),
+        last_video_id=row["last_video_id"],
+    )
+
+@app.post("/api/v1/routes/upload", response_model=RouteInfo, status_code=201, tags=["routes"])
+async def upload_route(
+    request: Request,
+    file: UploadFile = File(..., description="Archivo .gpx"),
+    title: str | None = Form(None, max_length=120),
+    user: Principal = Depends(require_user),
+):
+    data = await _read_upload(file)
+    # procesar solo para métricas, sin render
+    tmp_opts = RenderOptions()
+    track = await run_in_threadpool(process_gpx, data, tmp_opts, settings)
+    # guardar GPX original
+    rid_tmp = _sanitize_title(title, file.filename)
+    route_id = route_store.create(owner=user.name, owner_id=user.user_id, title=rid_tmp, gpx_path="", metrics=track.metrics.model_dump())
+    gpx_path = ROUTES_DIR / f"{route_id}.gpx"
+    gpx_path.write_bytes(data)
+    # actualizar path real
+    import sqlite3
+    with sqlite3.connect(route_store.db_path) as con:
+        con.execute("UPDATE routes SET gpx_path=? WHERE route_id=?", (str(gpx_path), route_id))
+        con.commit()
+    row = route_store.get(route_id)
+    return _route_info(row, request)
+
+@app.get("/api/v1/routes", response_model=RouteList, tags=["routes"])
+def list_routes(request: Request, user: Principal = Depends(require_user)):
+    rows = route_store.list_for(user.name, is_admin=user.is_admin)
+    return RouteList(total=len(rows), items=[_route_info(r, request) for r in rows])
+
+@app.get("/api/v1/routes/{route_id}", response_model=RouteInfo, tags=["routes"])
+def get_route(route_id: str, request: Request, user: Principal = Depends(require_user)):
+    row = route_store.get(route_id)
+    if not row or not user.can_access(row["owner"]):
+        raise HTTPException(status_code=404, detail="Ruta no encontrada.")
+    return _route_info(row, request)
+
+@app.get("/api/v1/routes/{route_id}/gpx", tags=["routes"])
+def download_route_gpx(route_id: str, user: Principal = Depends(require_user)):
+    row = route_store.get(route_id)
+    if not row or not user.can_access(row["owner"]):
+        raise HTTPException(status_code=404, detail="Ruta no encontrada.")
+    p = Path(row["gpx_path"])
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="GPX no disponible.")
+    return FileResponse(p, media_type="application/gpx+xml", filename=f"{row['title']}.gpx")
+
+@app.delete("/api/v1/routes/{route_id}", status_code=204, tags=["routes"])
+def delete_route(route_id: str, user: Principal = Depends(require_user)):
+    row = route_store.get(route_id)
+    if not row or not user.can_access(row["owner"]):
+        raise HTTPException(status_code=404, detail="Ruta no encontrada.")
+    info = route_store.delete(route_id)
+    if info and info.get("gpx_path"):
+        try: Path(info["gpx_path"]).unlink(missing_ok=True)
+        except: pass
+    return Response(status_code=204)
+
+@app.post("/api/v1/routes/{route_id}/render", response_model=JobInfo, status_code=202, tags=["routes"])
+async def render_route(
+    route_id: str,
+    request: Request,
+    title: str | None = Form(None, max_length=120),
+    animation_speed: float = Form(1.0, ge=0.5, le=4.0),
+    resolution: Resolution = Form(Resolution.P1080),
+    orientation: Orientation = Form(Orientation.HORIZONTAL),
+    camera_style: CameraStyle = Form(CameraStyle.FOLLOW),
+    moments: str | None = Form(None),
+    moment_files: list[UploadFile] = File(default=[]),
+    user: Principal = Depends(require_user),
+):
+    row = route_store.get(route_id)
+    if not row or not user.can_access(row["owner"]):
+        raise HTTPException(status_code=404, detail="Ruta no encontrada.")
+    _check_quotas(user)
+    gpx_path = Path(row["gpx_path"])
+    if not gpx_path.is_file():
+        raise HTTPException(status_code=404, detail="GPX original no disponible.")
+    data = gpx_path.read_bytes()
+    options = RenderOptions(animation_speed=animation_speed, resolution=resolution, camera_style=camera_style, orientation=orientation)
+    track = await run_in_threadpool(process_gpx, data, options, settings)
+    specs = parse_moment_specs(moments, len(moment_files), settings)
+    prepared: list[PreparedMoment] = []
+    media_dir = None
+    if specs:
+        import pathlib
+        media_dir = Path(tempfile.mkdtemp(prefix="gpxmoments_"))
+        try:
+            raw_files = {spec.file_index: await _save_moment_file(moment_files[spec.file_index], media_dir / f"raw_{spec.file_index}") for spec in specs}
+            prepared = await run_in_threadpool(prepare_moments, specs, raw_files, media_dir, track, settings)
+        except BaseException:
+            import shutil
+            shutil.rmtree(media_dir, ignore_errors=True)
+            raise
+    job = Job(job_id=uuid.uuid4().hex, options=options, track=track, title=title or row["title"], owner=user.name, moments=prepared, media_dir=media_dir)
+    store.add(job)
+    pipeline.submit(job.job_id)
+    route_store.mark_video(route_id, job.job_id)
+    return _job_info(job, request)
+
+@app.get("/api/v1/routes/{route_id}/profile", tags=["routes"])
+async def get_route_profile(route_id: str, user: Principal = Depends(require_user)):
+    row = route_store.get(route_id)
+    if not row or not user.can_access(row["owner"]):
+        raise HTTPException(status_code=404, detail="Ruta no encontrada.")
+    gpx_path = Path(row["gpx_path"])
+    if not gpx_path.is_file():
+        raise HTTPException(status_code=404, detail="GPX no disponible.")
+    data = gpx_path.read_bytes()
+    # reutiliza process_gpx para obtener perfil suavizado
+    tmp_opts = RenderOptions()
+    track = await run_in_threadpool(process_gpx, data, tmp_opts, settings)
+    # extraer perfil: puntos del track procesado (dist, ele)
+    pts = []
+    # track.frames tiene dist/ele
+    try:
+        frames = track.to_points() if hasattr(track, "to_points") else []
+        # usar frames para perfil simplificado
+        for f in frames[::max(1, len(frames)//400)]:
+            pts.append({"dist": f.get("dist", 0) if isinstance(f, dict) else getattr(f, "dist", 0), "ele": f.get("ele", 0) if isinstance(f, dict) else getattr(f, "ele", 0)})
+    except:
+        pts = []
+    # fallback: si no hay frames, devolver métricas vacías
+    return {"points": pts, "metrics": track.metrics.model_dump()}
+
+@app.get("/api/v1/routes/{route_id}/track", tags=["routes"])
+async def get_route_track(route_id: str, user: Principal = Depends(require_user)):
+    row = route_store.get(route_id)
+    if not row or not user.can_access(row["owner"]):
+        raise HTTPException(status_code=404, detail="Ruta no encontrada.")
+    gpx_path = Path(row["gpx_path"])
+    data = gpx_path.read_bytes()
+    tmp_opts = RenderOptions()
+    track = await run_in_threadpool(process_gpx, data, tmp_opts, settings)
+    return JSONResponse({"fps": track.fps, "points": track.to_points()})
 
 # --------------------------------------------------------------------------- #
 # Autenticación y cuentas
@@ -815,6 +979,10 @@ async def legacy_gallery() -> RedirectResponse:
 
 app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
 
+# Polar (si está habilitado, se monta igual y cada endpoint comprueba GPX_POLAR_ENABLED)
+from .polar.router import router as polar_router  # noqa: E402
+app.include_router(polar_router)
+
 
 @app.get("/health", tags=["sistema"])
 async def health() -> dict[str, object]:
@@ -824,4 +992,5 @@ async def health() -> dict[str, object]:
         "version": __version__,
         "ffmpeg_available": shutil.which(settings.ffmpeg_binary) is not None,
         "render_engine": settings.render_engine,
+        "polar_enabled": settings.polar_enabled,
     }

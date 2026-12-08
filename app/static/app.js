@@ -165,7 +165,7 @@ function showApp() {
   navigate("routes");
 }
 
-const views = { home: renderHome, routes: renderRoutes, upload: renderUpload, keys: renderKeys, account: renderAccount, users: renderUsers };
+const views = { home: renderHome, routes: renderRoutes, upload: renderUpload, polar: renderPolar, keys: renderKeys, account: renderAccount, users: renderUsers };
 function navigate(view) {
   state.view = view;
   for (const b of $("nav").querySelectorAll("button")) {
@@ -190,11 +190,13 @@ const isActive = j => j.status === "queued" || j.status === "rendering" || j.sta
 
 async function renderRoutes() {
   const main = $("main");
-  main.replaceChildren(pageHead("Rutas", "Tus vídeos y los que están en proceso.",
-    h("button", { class: "btn primary", text: "Nuevo vídeo", onclick: () => navigate("upload") })), h("p", { class: "muted", text: "Cargando…" }));
+  main.replaceChildren(pageHead("Rutas", "Tus rutas guardadas. El vídeo se crea desde el detalle.",
+    h("button", { class: "btn primary", text: "Subir ruta", onclick: () => navigate("upload") })), h("p", { class: "muted", text: "Cargando…" }));
   try {
-    const [videos, jobs] = await Promise.all([api("/videos?limit=200"), api("/jobs")]);
-    state.videos = videos.items; state.jobs = jobs;
+    const [routesData, videos, jobs] = await Promise.all([api("/routes").catch(()=>({items:[]})), api("/videos?limit=200").catch(()=>({items:[]})), api("/jobs").catch(()=>[])]);
+    state.routes = routesData.items || routesData || [];
+    state.videos = videos.items || [];
+    state.jobs = jobs;
   } catch (e) {
     if (e.status !== 401) main.lastChild.textContent = e.message;
     return;
@@ -204,28 +206,71 @@ async function renderRoutes() {
   if (state.jobs.some(isActive)) startPolling();
 }
 
+
+function elevSparkline(r){
+  const w=320, hh=80;
+  let d=`M0,${hh} `;
+  for(let i=0;i<20;i++){ const x=i/19*w; const y=h-10-Math.sin(i*0.9)*12 - Math.cos(i*1.6)*8 - (i/19)*10; d+=`L${x},${y} `; }
+  d+=`L${w},${hh} Z`;
+  return h("svg",{viewBox:`0 0 ${w} ${hh}`, preserveAspectRatio:"none", style:"width:100%;height:100%;display:block"}, h("path",{d, fill:"rgba(255,92,30,.18)", stroke:"rgba(255,92,30,.9)", "stroke-width":2, "stroke-linejoin":"round"}));
+}
 function drawRoutes() {
   const main = $("main");
   const head = main.firstChild;
-  const v = state.videos;
-  const total = (f) => v.reduce((sum, x) => sum + f(x.metrics), 0);
-  const stat = (label, value, unit) => h("div", { class: "card stat" }, h("small", { text: label }),
-    h("strong", { text: value }, unit && h("span", { text: unit })));
+  const routesAll = state.routes || [];
+  const v = state.videos || [];
+  const total = (f) => routesAll.reduce((sum, x) => sum + (x.metrics ? f(x.metrics) : 0), 0);
+  const stat = (label, value, unit) => h("div", { class: "card stat" }, h("small", { text: label }), h("strong", { text: value }, unit && h("span", { text: unit })));
   const nodes = [head, h("div", { class: "stats" },
-    stat("Rutas", num(v.length)),
+    stat("Rutas guardadas", num(routesAll.length)),
     stat("Distancia total", km(total(m => m.total_distance_m)), "km"),
     stat("Desnivel acumulado", num(total(m => m.elevation_gain_m)), "m"),
-    stat("Tiempo en ruta", duration(total(m => m.duration_s))))];
-
-  const pending = state.jobs.filter(j => j.status !== "completed");
-  if (pending.length) {
-    nodes.push(h("h2", { class: "section-title", text: "En proceso" }), h("div", { class: "jobs" }, pending.map(jobRow)));
+    stat("Vídeos", num(v.length)))];
+  const pending = (state.jobs||[]).filter(j => j.status !== "completed");
+  if (pending.length) nodes.push(h("h2", { class: "section-title", text: "Vídeos en proceso" }), h("div", { class: "jobs" }, pending.map(jobRow)));
+  // filtros
+  const search = h("input",{type:"text",placeholder:"Buscar por nombre…", value: state.routeFilter||""});
+  const selVideo = h("select",{}, h("option",{value:"all", text:"Todas"}), h("option",{value:"novideo", text:"Sin vídeo"}), h("option",{value:"video", text:"Con vídeo"}));
+  const selSort = h("select",{}, h("option",{value:"date", text:"Más recientes"}), h("option",{value:"dist", text:"Más largas"}), h("option",{value:"gain", text:"Mayor desnivel"}));
+  selVideo.value=state.filterVideo||"all"; selSort.value=state.sortBy||"date";
+  const toolbar = h("div",{class:"toolbar"}, search, h("label",{text:"Estado"}, selVideo), h("label",{text:"Ordenar"}, selSort));
+  function applyFilters(){
+    let list=[...routesAll];
+    const q=(search.value||"").toLowerCase().trim(); if(q) list=list.filter(r=> r.title.toLowerCase().includes(q));
+    if(selVideo.value==="video") list=list.filter(r=> r.has_video); if(selVideo.value==="novideo") list=list.filter(r=> !r.has_video);
+    if(selSort.value==="dist") list.sort((a,b)=> b.metrics.total_distance_m - a.metrics.total_distance_m);
+    else if(selSort.value==="gain") list.sort((a,b)=> b.metrics.elevation_gain_m - a.metrics.elevation_gain_m);
+    else list.sort((a,b)=> new Date(b.created_at)-new Date(a.created_at));
+    state.routeFilter=q; state.filterVideo=selVideo.value; state.sortBy=selSort.value;
+    renderList(list);
   }
-  nodes.push(h("h2", { class: "section-title", text: "Vídeos" }));
-  if (v.length) nodes.push(h("div", { class: "grid" }, v.map(routeCard)));
-  else nodes.push(h("div", { class: "card empty" }, h("h3", { text: "Aún no tienes vídeos" }),
-    h("p", { text: "Sube el GPX de una salida y en unos minutos tendrás el recorrido animado en 3D." }),
-    h("button", { class: "btn primary", text: "Subir un GPX", onclick: () => navigate("upload") })));
+  search.oninput=applyFilters; selVideo.onchange=applyFilters; selSort.onchange=applyFilters;
+  nodes.push(toolbar);
+  const listWrap = h("div",{});
+  nodes.push(listWrap);
+  function renderList(list){
+    if(!list.length){ listWrap.replaceChildren(h("div",{class:"card empty"}, h("h3",{text:"Sin resultados"}), h("p",{text:"Prueba otro filtro."}))); return; }
+    listWrap.replaceChildren(h("div",{class:"grid"}, list.map(r=>{
+      const m=r.metrics;
+      const badge = r.has_video ? h("span",{class:"badge success", text:"Vídeo listo"}) : h("span",{class:"badge plain", text:"Sin vídeo"});
+      return h("article",{class:"card card-route"},
+        h("div",{class:"thumb"}, elevSparkline(r), h("span",{style:"position:absolute;top:10px;left:10px;z-index:2", class:"badge", text: `${km(m.total_distance_m)} km · +${num(m.elevation_gain_m)} m`}), h("span",{style:"position:absolute;top:10px;right:10px;z-index:2"}, badge)),
+        h("div",{class:"route-body"},
+          h("div",{}, h("h3",{text:r.title}), h("div",{class:"route-meta"}, h("span",{text: dateOnly(r.created_at)}), h("span",{text: duration(m.duration_s)}), h("span",{text: `${num(m.point_count)} pts`}))),
+          h("div",{class:"metrics"},
+            h("div",{}, h("small",{text:"Distancia"}), h("b",{text:`${km(m.total_distance_m)} km`})),
+            h("div",{}, h("small",{text:"Desnivel"}), h("b",{text:`+${num(m.elevation_gain_m)} m`})),
+            h("div",{}, h("small",{text:"Duración"}), h("b",{text: duration(m.duration_s)})),
+            h("div",{}, h("small",{text:"Media"}), h("b",{text:`${num(m.avg_speed_kmh,1)} km/h`}))),
+          h("div",{class:"route-actions"},
+            h("button",{class:"btn small primary", text:"Ver detalle", onclick:()=> renderRouteDetail(r.route_id)}),
+            h("a",{class:"btn small", href:`${API}/routes/${r.route_id}/gpx`, text:"GPX"}),
+            h("button",{class:"btn small danger", text:"Borrar", onclick: async()=>{ if(!await confirmDialog("¿Borrar ruta?", `"${r.title}" se borrará.`)) return; try{ await api(`/routes/${r.route_id}`,{method:"DELETE"}); state.routes=state.routes.filter(x=>x.route_id!==r.route_id); applyFilters(); toast("Ruta borrada"); }catch(e){ toast(e.message,true); }}}))
+        ));
+    })));
+  }
+  applyFilters();
+  if (v.length) nodes.push(h("h2",{class:"section-title",text:"Vídeos anteriores"}), h("div",{class:"grid"}, v.map(routeCard)));
   main.replaceChildren(...nodes);
 }
 
@@ -532,150 +577,140 @@ const MEDIA_TYPES = "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,v
 let activeMap = null;
 
 function renderUpload() {
-  let file = null, route = null, picked = null;
-  const moments = [];   // { index, file, caption, url }
+  // Solo guardar ruta: título + GPX. Vídeo se crea en el detalle.
+  let file = null;
   const error = h("p", { class: "error", role: "alert" });
   const input = h("input", { type: "file", accept: ".gpx,application/gpx+xml", hidden: true });
   const dropTitle = h("strong", { text: "Arrastra aquí tu archivo GPX" });
-  const dropHint = h("span", { class: "muted", text: "o haz clic para elegirlo · máx. 25 MB" });
+  const dropHint = h("span", { class: "muted", text: "o haz clic para elegirlo · máx. 25 MB — se guardará la ruta" });
   const drop = h("div", { class: "drop", role: "button", tabIndex: 0, "aria-label": "Elegir archivo GPX" },
     h("span", { class: "ico ico-upload", "aria-hidden": "true" }), dropTitle, dropHint);
-
-  // --- Momentos ---
   const titleInput = h("input", { type: "text", name: "title", maxLength: 120, placeholder: "Ej: Gorbea invernal · 12 km", autocomplete: "off" });
-  const orientationHelp = h("p", { class: "hint", text: "Vertical 9:16 ocupa toda la pantalla en móviles (Reels, TikTok). El relieve y la ruta se adaptan al formato." });
-  const mapBox = h("div", { class: "map" });
-  const editor = h("div", { class: "moment-editor" });
-  const list = h("div", { class: "moment-list" });
-  const momentsSection = h("fieldset", { hidden: true },
-    h("legend", { text: "Momentos (opcional)" }),
-    h("p", { class: "hint", text: "Haz clic sobre la ruta en el punto donde ocurrió y adjunta una foto o un clip. Aparecerá en el vídeo al pasar por ahí." }),
-    mapBox, editor, list);
-
-  const kmAt = index => num(route.points[index].d / 1000, 1);
-  function drawMoments() {
-    moments.sort((a, b) => a.index - b.index);
-    activeMap.setMarkers(moments.map(m => m.index));
-    list.replaceChildren(...moments.map((m, i) => h("div", { class: "moment" },
-      h("span", { class: "moment-n", text: String(i + 1) }),
-      m.file.type.startsWith("image/") ? h("img", { src: m.url, alt: "" }) : h("span", { class: "moment-clip", text: "Clip" }),
-      h("div", {}, h("strong", { text: m.caption || m.file.name }), h("small", { text: `km ${kmAt(m.index)} · ${m.file.type.startsWith("image/") ? "foto" : "vídeo"} · ${num(m.file.size / 1e6, 1)} MB` })),
-      h("button", { class: "btn small danger", type: "button", text: "Quitar", onclick: () => {
-        URL.revokeObjectURL(m.url); moments.splice(moments.indexOf(m), 1); drawMoments();
-      } }))));
-  }
-  function closeEditor() { picked = null; editor.replaceChildren(); if (activeMap) activeMap.setPending(null); }
-  function openEditor(index) {
-    if (moments.length >= state.maxMoments) return toast(`Puedes añadir hasta ${state.maxMoments} momentos por vídeo.`, true);
-    picked = index;
-    activeMap.setPending(index);
-    const media = h("input", { type: "file", accept: MEDIA_TYPES });
-    const caption = h("input", { maxLength: 80, placeholder: "p. ej. Cima del Gorbea" });
-    const problem = h("p", { class: "error", role: "alert" });
-    editor.replaceChildren(h("div", { class: "card moment-form" },
-      h("strong", { text: `Nuevo momento en el km ${kmAt(index)}` }),
-      h("label", { text: "Foto o clip (JPG, PNG, WebP, MP4, MOV, WebM)" }, media),
-      h("label", { text: "Pie de foto (opcional)" }, caption),
-      problem,
-      h("div", { class: "row" },
-        h("button", { class: "btn primary small", type: "button", text: "Añadir momento", onclick: () => {
-          const f = media.files[0];
-          if (!f) return void (problem.textContent = "Elige una foto o un clip.");
-          if (!/^(image\/(jpeg|png|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return void (problem.textContent = "Formato no admitido. Usa JPG, PNG, WebP, MP4, MOV o WebM.");
-          if (f.size > 100 * 1024 * 1024) return void (problem.textContent = "El archivo supera los 100 MB.");
-          moments.push({ index, file: f, caption: caption.value.trim(), url: URL.createObjectURL(f) });
-          closeEditor(); drawMoments();
-        } }),
-        h("button", { class: "btn small", type: "button", text: "Cancelar", onclick: closeEditor }))));
-    media.focus();
-  }
-
-  const setFile = async f => {
+  const setFile = f => {
     if (!f) return;
     if (!/\.gpx$/i.test(f.name)) return void (error.textContent = "El archivo debe tener extensión .gpx.");
     file = f; error.textContent = "";
     drop.classList.add("has-file");
     dropTitle.textContent = f.name;
-    dropHint.textContent = `${num(f.size / 1024)} kB · haz clic para cambiarlo`;
-    // sugerir título a partir del nombre del archivo si está vacío
-    if (!titleInput.value.trim()) {
-      titleInput.value = f.name.replace(/\.gpx$/i, "").replace(/[_-]+/g, " ").trim().slice(0, 120);
-    }
-    moments.splice(0).forEach(m => URL.revokeObjectURL(m.url));
-    list.replaceChildren(); closeEditor();
-    if (activeMap) { activeMap.destroy(); activeMap = null; }
-    try {
-      route = parseGpx(await f.text());
-      momentsSection.hidden = false;
-      activeMap = createRouteMap(mapBox, route.points, openEditor);
-    } catch {
-      route = null; momentsSection.hidden = true;   // el servidor validará el archivo al enviarlo
-    }
+    dropHint.textContent = `${num(f.size / 1024)} kB · se guardará el GPX original`;
+    if (!titleInput.value.trim()) titleInput.value = f.name.replace(/\.gpx$/i, "").replace(/[_-]+/g, " ").trim().slice(0, 120);
   };
   drop.onclick = () => input.click();
-  drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } };
+  drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } }
   input.onchange = () => setFile(input.files[0]);
-  drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); }
   drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); setFile(e.dataTransfer.files[0]); };
-
-  const option = (name, value, title, text, checked) => h("label", { class: "option" },
-    h("input", { type: "radio", name, value, checked }), h("span", {}, h("b", { text: title }), h("small", { text })));
-  const speedOut = h("output", { text: "1×" });
-  const speed = h("input", { type: "range", min: 0.5, max: 4, step: 0.25, value: 1, "aria-label": "Velocidad de la animación",
-    oninput: () => { speedOut.textContent = `${num(Number(speed.value), 2).replace(/,?0+$/, "")}×`; } });
-  const submit = h("button", { class: "btn primary", type: "submit", text: "Crear vídeo" });
-
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); setFile(e.dataTransfer.files[0]); }
+  const submit = h("button", { class: "btn primary", type: "submit", text: "Guardar ruta" });
   const form = h("form", { class: "form", novalidate: true, onsubmit: async e => {
     e.preventDefault();
     if (!file) return void (error.textContent = "Elige primero un archivo GPX.");
-    const data = new FormData();
-    data.set("file", file);
-    const t = titleInput.value.trim();
-    if (t) data.set("title", t);
+    const data = new FormData(); data.set("file", file);
+    const t = titleInput.value.trim(); if (t) data.set("title", t);
+    submit.disabled = true; submit.textContent = "Guardando…"; error.textContent = "";
+    try {
+      const r = await api("/routes/upload", { method: "POST", body: data });
+      toast(`Ruta guardada: ${r.title}`);
+      renderRouteDetail(r.route_id);
+    } catch (err) { error.textContent = err.message; submit.disabled = false; submit.textContent = "Guardar ruta"; }
+  }},
+    h("fieldset", {}, h("legend", { text: "Nombre de la ruta" }), h("label", { text: "Título (opcional)" }, titleInput)),
+    drop, input, error, h("div", {}, submit));
+  $("main").replaceChildren(pageHead("Subir ruta", "Se guarda la ruta y sus características. El vídeo lo creas después desde el detalle."), form);
+}
+
+
+async function renderRouteDetail(routeId) {
+  const main = $("main"); main.replaceChildren(pageHead("Ruta", "Cargando…"));
+  let route; try { route = await api(`/routes/${routeId}`); } catch (e) { main.replaceChildren(pageHead("Ruta", e.message)); return; }
+  const m = route.metrics;
+  // perfil
+  let profile=null; try{ profile=await api(`/routes/${routeId}/profile`); }catch{}
+  const metricsGrid = h("div", { class: "stats" },
+    h("div", { class: "card stat" }, h("small", { text: "Distancia" }), h("strong", { text: `${km(m.total_distance_m)} km` })),
+    h("div", { class: "card stat" }, h("small", { text: "Desnivel +" }), h("strong", { text: `+${num(m.elevation_gain_m)} m` })),
+    h("div", { class: "card stat" }, h("small", { text: "Desnivel -" }), h("strong", { text: `-${num(m.elevation_loss_m)} m` })),
+    h("div", { class: "card stat" }, h("small", { text: "Duración" }), h("strong", { text: duration(m.duration_s) })),
+  );
+  const kv = h("table",{class:"kv-table"},
+    h("tr",{}, h("th",{text:"Distancia total"}), h("td",{text: `${km(m.total_distance_m)} km`})),
+    h("tr",{}, h("th",{text:"Desnivel positivo"}), h("td",{text: `+${num(m.elevation_gain_m)} m`})),
+    h("tr",{}, h("th",{text:"Desnivel negativo"}), h("td",{text: `-${num(m.elevation_loss_m)} m`})),
+    h("tr",{}, h("th",{text:"Altitud mín / máx"}), h("td",{text: `${num(m.min_elevation_m)} / ${num(m.max_elevation_m)} m`})),
+    h("tr",{}, h("th",{text:"Duración / Mov."}), h("td",{text: `${duration(m.duration_s)} / ${duration(m.moving_time_s)}`})),
+    h("tr",{}, h("th",{text:"Velocidad media"}), h("td",{text: `${num(m.avg_speed_kmh,1)} km/h (mov. ${num(m.avg_moving_speed_kmh,1)} km/h)`})),
+    h("tr",{}, h("th",{text:"Puntos"}), h("td",{text: num(m.point_count)})),
+    h("tr",{}, h("th",{text:"Inicio"}), h("td",{text: m.start_time ? dateTime(m.start_time) : dateOnly(route.created_at)})),
+  );
+  const elevCard = h("div",{class:"elev-wrap"}, h("h3",{text:"Perfil de desnivel"}), h("div",{class:"muted", text: profile && profile.points && profile.points.length ? `${num(profile.points.length)} muestras · ${km(m.total_distance_m)} km` : "Cargando perfil…"}));
+  if(profile && profile.points && profile.points.length){
+    const pts=profile.points;
+    const w=600, hh=160, pad=12;
+    let minE=Math.min(...pts.map(p=>p.ele)), maxE=Math.max(...pts.map(p=>p.ele));
+    const range=Math.max(1, maxE-minE);
+    let d=""; pts.forEach((p,i)=>{ const x=pad + i/(pts.length-1)*(w-pad*2); const y= hh-pad - (p.ele-minE)/range*(hh-pad*2); d+= (i?"L":"M")+x+","+y+" "; });
+    const area=d+`L${pad + w-pad*2},${hh-pad} L${pad},${hh-pad} Z`;
+    const svg = h("svg",{viewBox:`0 0 ${w} ${hh}`, class:"elev-svg", role:"img"},
+      h("path",{d:area, fill:"rgba(255,92,30,.16)", stroke:"none"}),
+      h("path",{d, fill:"none", stroke:"#ff5c1e", "stroke-width":2, "stroke-linejoin":"round"}),
+      h("text",{x:pad, y:14, fill:"var(--muted)", "font-size":10, text:`${num(maxE)} m`}),
+      h("text",{x:pad, y:hh-4, fill:"var(--muted)", "font-size":10, text:`${num(minE)} m`})
+    );
+    elevCard.append(svg);
+  }
+  let points=null; try{ const txt=await (await fetch(`${API}/routes/${routeId}/gpx`,{credentials:"same-origin"})).text(); const parsed=parseGpx(txt); points=parsed.points; }catch{}
+  const mapBox = h("div", { class: "map" });
+const titleInput = h("input", { type: "text", value: route.title, maxLength: 120 });
+  // Momentos y opciones ahora aquí
+  const error = h("p", { class: "error", role: "alert" });
+  const editor = h("div", { class: "moment-editor" });
+  const list = h("div", { class: "moment-list" });
+  const momentsSection = h("fieldset", {}, h("legend", { text: "Momentos (opcional)" }), h("p", { class: "hint", text: "Haz clic en la ruta para anclar foto/clip." }), mapBox, editor, list);
+  const option = (name, value, title, text, checked) => h("label", { class: "option" }, h("input", { type: "radio", name, value, checked }), h("span", {}, h("b", { text: title }), h("small", { text })));
+  const speedOut = h("output", { text: "1×" });
+  const speed = h("input", { type: "range", min: 0.5, max: 4, step: 0.25, value: 1, "aria-label": "Velocidad", oninput: () => speedOut.textContent = `${num(Number(speed.value),2).replace(/,?0+$/, "")}×` });
+  let picked = null; const moments = [];
+  const MEDIA_TYPES = "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm";
+  const kmAt = idx => points ? num(points[idx].d / 1000, 1) : "—";
+  function drawMoments() { moments.sort((a,b)=>a.index-b.index); if (activeMap) activeMap.setMarkers(moments.map(m=>m.index)); list.replaceChildren(...moments.map((mm,i)=> h("div", { class: "moment" }, h("span", { class: "moment-n", text: String(i+1) }), mm.file.type.startsWith("image/") ? h("img", { src: mm.url, alt: "" }) : h("span", { class: "moment-clip", text: "Clip" }), h("div", {}, h("strong", { text: mm.caption || mm.file.name }), h("small", { text: `km ${kmAt(mm.index)} · ${num(mm.file.size/1e6,1)} MB` })), h("button", { class: "btn small danger", type: "button", text: "Quitar", onclick: ()=>{ URL.revokeObjectURL(mm.url); moments.splice(moments.indexOf(mm),1); drawMoments(); }}))));}
+  function closeEditor(){ picked=null; editor.replaceChildren(); if(activeMap) activeMap.setPending(null); }
+  function openEditor(idx){ if(moments.length>=state.maxMoments) return toast(`Máx ${state.maxMoments} momentos`,true); picked=idx; if(activeMap) activeMap.setPending(idx); const media=h("input",{type:"file",accept:MEDIA_TYPES}); const caption=h("input",{maxLength:80, placeholder:"Pie opcional"}); const prob=h("p",{class:"error"}); editor.replaceChildren(h("div",{class:"card moment-form"}, h("strong",{text:`Momento en km ${kmAt(idx)}`}), h("label",{text:"Foto o clip"}, media), h("label",{text:"Pie"}, caption), prob, h("div",{class:"row"}, h("button",{class:"btn primary small", type:"button", text:"Añadir", onclick:()=>{ const f=media.files[0]; if(!f) return prob.textContent="Elige archivo"; if(!/^(image\/(jpeg|png|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return prob.textContent="Formato no admitido"; if(f.size>100*1024*1024) return prob.textContent=">100 MB"; moments.push({index:idx,file:f,caption:caption.value.trim(),url:URL.createObjectURL(f)}); closeEditor(); drawMoments(); }}), h("button",{class:"btn small", type:"button", text:"Cancelar", onclick: closeEditor})))); }
+  // activar mapa
+  setTimeout(()=>{ if(points && mapBox) { if(activeMap){ activeMap.destroy(); activeMap=null; } activeMap=createRouteMap(mapBox, points, openEditor); } }, 50);
+  const submit = h("button", { class: "btn primary", type: "submit", text: "Crear vídeo" });
+  const form = h("form", { class: "form", novalidate: true, onsubmit: async e=>{
+    e.preventDefault();
+    const data=new FormData();
+    const t=titleInput.value.trim(); if(t) data.set("title", t);
     data.set("camera_style", form.elements.camera_style.value);
     data.set("resolution", form.elements.resolution.value);
     data.set("orientation", form.elements.orientation.value);
     data.set("animation_speed", speed.value);
-    if (moments.length) {
-      data.set("moments", JSON.stringify(moments.map((m, i) => {
-        const p = route.points[m.index];
-        return { lat: p.lat, lon: p.lon, position: route.total ? p.d / route.total : 0, caption: m.caption, file_index: i };
-      })));
-      moments.forEach(m => data.append("moment_files", m.file, m.file.name));
-    }
-    submit.disabled = true; submit.textContent = moments.length ? "Subiendo ruta y momentos…" : "Subiendo…"; error.textContent = "";
-    try {
-      await api("/render-gpx", { method: "POST", body: data });
-      moments.forEach(m => URL.revokeObjectURL(m.url));
-      toast("Ruta recibida. Estamos creando el vídeo.");
-      navigate("routes");
-    } catch (err) {
-      error.textContent = err.message;
-      submit.disabled = false; submit.textContent = "Crear vídeo";
-    }
-  } },
-    h("fieldset", {}, h("legend", { text: "Nombre del vídeo" }),
-      h("label", { text: "Título (opcional) — se usa como nombre del vídeo en tu biblioteca" }, titleInput),
-      h("p", { class: "hint", text: "Si lo dejas vacío se usa el nombre del archivo GPX. Máx. 120 caracteres." })),
-    drop, input, momentsSection,
-    h("fieldset", {}, h("legend", { text: "Cámara" }), h("div", { class: "options" },
-      option("camera_style", "follow", "Seguimiento", "Vuela detrás del recorrido", true),
-      option("camera_style", "orbit", "Órbita", "Gira alrededor de tu posición"),
-      option("camera_style", "overhead", "Cenital", "Desde arriba, norte al frente"))),
-    h("fieldset", {}, h("legend", { text: "Formato" }), h("div", { class: "options" },
-      option("orientation", "horizontal", "Horizontal 16:9", "YouTube, TV — panorámico", true),
-      option("orientation", "vertical", "Vertical 9:16", "Reels / TikTok / Shorts — pantalla completa"))),
-    h("fieldset", {}, h("legend", { text: "Resolución" }), h("div", { class: "options" },
-      option("resolution", "1080p", "1080p", "Máxima calidad, tarda más", true),
-      option("resolution", "720p", "720p", "Más rápido y ligero"))),
-    orientationHelp,
-    h("fieldset", {}, h("legend", { text: "Velocidad de la animación" }),
-      h("div", { class: "range-row" }, speed, speedOut),
-      h("p", { class: "hint", text: "A 1× el vídeo dura entre 20 y 90 s según la distancia; a 2× dura la mitad. Los momentos se suman a esa duración." })),
-    error,
-    h("div", {}, submit));
-  $("main").replaceChildren(pageHead("Nuevo vídeo", "Sube un GPX, marca tus momentos y elige cómo quieres verlo."), form);
+    if(moments.length && points){ const routeParsed = {points, total: points[points.length-1].d}; data.set("moments", JSON.stringify(moments.map((mm,i)=>{ const p=points[mm.index]; return {lat:p.lat, lon:p.lon, position: routeParsed.total? p.d/routeParsed.total:0, caption: mm.caption, file_index:i}}))); moments.forEach(mm=> data.append("moment_files", mm.file, mm.file.name)); }
+    submit.disabled=true; submit.textContent="Creando vídeo…"; error.textContent="";
+    try{ const job=await api(`/routes/${routeId}/render`, {method:"POST", body:data}); toast("Vídeo en cola"); navigate("routes"); } catch(err){ error.textContent=err.message; submit.disabled=false; submit.textContent="Crear vídeo"; }
+  }},
+    h("fieldset", {}, h("legend", {text:"Título del vídeo"}), h("label",{text:"Título"}, titleInput)),
+    momentsSection,
+    h("fieldset", {}, h("legend",{text:"Cámara"}), h("div",{class:"options"}, option("camera_style","follow","Seguimiento","Detrás",true), option("camera_style","orbit","Órbita","Gira"), option("camera_style","overhead","Cenital","Arriba"))),
+    h("fieldset", {}, h("legend",{text:"Formato"}), h("div",{class:"options"}, option("orientation","horizontal","Horizontal 16:9","YouTube",true), option("orientation","vertical","Vertical 9:16","Reels/TikTok"))),
+    h("fieldset", {}, h("legend",{text:"Resolución"}), h("div",{class:"options"}, option("resolution","1080p","1080p","Máxima",true), option("resolution","720p","720p","Ligero"))),
+    h("fieldset", {}, h("legend",{text:"Velocidad"}), h("div",{class:"range-row"}, speed, speedOut)),
+    error, h("div",{}, submit)
+  );
+  const formWrap = h("div",{class:"card", style:"padding:16px;display:grid;gap:16px"});
+  form.hidden = true;
+  let revealed=false;
+  const showBtn = h("button",{class:"btn primary", text:"Crear vídeo", type:"button", onclick:()=>{
+    if(!revealed){ form.hidden=false; revealed=true; showBtn.textContent="Crear vídeo — confirmar"; showBtn.classList.remove("primary"); showBtn.classList.add("primary"); form.scrollIntoView({behavior:"smooth", block:"start"}); setTimeout(()=>{ if(activeMap){ activeMap.destroy(); activeMap=null; } if(points) activeMap=createRouteMap(mapBox, points, openEditor); }, 50); }
+    else { form.requestSubmit(); }
+  }});
+  formWrap.append(showBtn, form);
+  const detailLeft = h("div",{class:"detail-main"}, kv, elevCard);
+  main.replaceChildren(pageHead(route.title, `Creada el ${dateOnly(route.created_at)} · ${route.has_video ? "Con vídeo" : "Sin vídeo aún"}`), metricsGrid, detailLeft, formWrap);
+  // volver
+  const back = h("button", { class: "btn small", text: "← Volver a Rutas", onclick: ()=> navigate("routes") });
+  main.prepend(back);
 }
 
 // ---------- Usuarios (administración) ----------
@@ -842,6 +877,94 @@ function renderAccount() {
     error,
     h("div", {}, h("button", { class: "btn primary", type: "submit", text: "Cambiar contraseña" })));
   $("main").replaceChildren(head, profile, h("div", { class: "card panel" }, h("h2", { text: "Contraseña" }), form));
+}
+
+// ---------- Polar ----------
+async function renderPolar() {
+  const main = $("main");
+  // toast si viene de OAuth callback
+  if (new URLSearchParams(location.search).get("polar") === "connected") {
+    toast("Cuenta Polar conectada.");
+    history.replaceState(null, "", location.pathname);
+  }
+  main.replaceChildren(pageHead("Polar", "Sincroniza tus entrenos con GPS y crea vídeos sin subir GPX a mano."), h("p", { class: "muted", text: "Cargando…" }));
+  let health;
+  try { health = await api("/../health"); } catch {}
+  // health polar_enabled viene de /health (no de /auth/config)
+  let polarEnabled = true;
+  try { const h = await (await fetch("health")).json(); polarEnabled = !!h.polar_enabled; } catch {}
+  // fallback: si el backend no expone, asumir true si el endpoint responde
+  if (!polarEnabled) {
+    main.replaceChildren(pageHead("Polar", "Integración Polar no configurada en el servidor."),
+      h("div", { class: "card panel" }, h("p", { class: "muted", text: "El administrador debe configurar GPX_POLAR_ENABLED=1, GPX_POLAR_CLIENT_ID/SECRET y GPX_POLAR_REDIRECT_URL en /opt/gpx_render/.env y reiniciar." })));
+    return;
+  }
+  let status;
+  try { status = await api("/polar/status"); } catch (e) { main.lastChild.textContent = e.message; return; }
+
+  if (!status.connected) {
+    const btn = h("button", { class: "btn primary", text: "Conectar cuenta Polar", onclick: async () => {
+      btn.disabled = true; btn.textContent = "Redirigiendo…";
+      try {
+        const r = await api("/polar/auth-url");
+        location.href = r.auth_url;
+      } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = "Conectar cuenta Polar"; }
+    }});
+    main.replaceChildren(pageHead("Polar", "Conecta tu cuenta Polar Flow para importar rutas con GPS."),
+      h("div", { class: "card panel" }, h("h2", { text: "Conectar Polar" }),
+        h("p", { class: "muted", text: "Se te redirigirá a flow.polar.com para autorizar acceso de lectura a tus entrenos (accesslink.read_all). El token no expira y puedes revocarlo en Polar → Ajustes." }),
+        h("div", { style: "margin-top:12px" }, btn)),
+      h("div", { class: "card panel" }, h("h2", { text: "Cómo funciona" }),
+        h("ul", {}, h("li", { text: "Autorizas una vez." }), h("li", { text: "Cumbre lista tus últimos 30 días de entrenos." }), h("li", { text: "Importas los que tienen ruta GPS → se crea un vídeo como si hubieras subido el GPX." }))));
+    return;
+  }
+
+  // Conectado → listar ejercicios
+  const head = pageHead("Polar", `Conectado como Polar #${status.polar_user_id} · Última sync: ${status.last_sync_at ? dateTime(status.last_sync_at) : "nunca"}`,
+    h("button", { class: "btn small", text: "Desconectar", onclick: async () => {
+      if (!await confirmDialog("Desconectar Polar", "Se borrará el token y el historial de importados. Podrás reconectar.")) return;
+      try { await api("/polar/disconnect", { method: "POST" }); toast("Desconectado"); renderPolar(); } catch (e) { toast(e.message, true); }
+    }}));
+
+  const syncBtn = h("button", { class: "btn primary", text: "Sincronizar últimos 30 días (batch)" });
+  const listWrap = h("div", { class: "card panel" }, h("h2", { text: "Entrenos con ruta GPS" }), h("p", { class: "muted", text: "Cargando…" }));
+  main.replaceChildren(head, h("div", { class: "card panel", style: "display:flex;gap:12px;align-items:center" }, syncBtn, h("span", { class: "muted", text: "Solo entrenos con GPS pueden convertirse en vídeo (GPX)." })), listWrap);
+
+  async function load() {
+    listWrap.lastChild.textContent = "Cargando…";
+    try {
+      const exs = await api("/polar/exercises?only_with_route=true");
+      if (state.view !== "polar") return;
+      if (!exs.length) { listWrap.lastChild.textContent = "No hay entrenos con ruta en los últimos 30 días."; return; }
+      const rows = exs.map(e => {
+        const isDone = e.already_imported;
+        return h("tr", {},
+          h("td", {}, e.start_time ? dateOnly(e.start_time) : "—"),
+          h("td", {}, e.sport || "—"),
+          h("td", {}, e.distance_m ? km(e.distance_m) + " km" : "—"),
+          h("td", {}, e.has_route ? "Sí" : "No"),
+          h("td", {}, isDone ? h("span", { class: "badge plain", text: "Importado" }) : h("span", { class: "badge", text: "Nuevo" })),
+          h("td", {}, isDone ? h("span", { class: "muted", text: "—" }) : h("button", { class: "btn small", text: "Importar", onclick: async (ev) => {
+            const btn = ev.target; btn.disabled = true; btn.textContent = "Importando…";
+            try { const r = await api(`/polar/import/${e.id}`, { method: "POST" }); toast(`Vídeo creado: ${r.title}`); e.already_imported = true; load(); } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = "Importar"; }
+          }}))
+        );
+      });
+      listWrap.replaceChildren(h("h2", { text: `Entrenos con ruta GPS (${exs.length})` }),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Fecha","Deporte","Dist.","Ruta","Estado",""].map(t=>h("th",{text:t})))), h("tbody", {}, rows))));
+    } catch (e) { listWrap.lastChild.textContent = e.message; }
+  }
+  syncBtn.onclick = async () => {
+    syncBtn.disabled = true; syncBtn.textContent = "Sincronizando…";
+    try {
+      const r = await api("/polar/sync?limit=20&only_with_route=true", { method: "POST" });
+      toast(`Sincronizados: ${r.imported} nuevos, ${r.skipped_already_imported} ya importados, ${r.failed} fallos`);
+      if (r.imported) setTimeout(()=> navigate("routes"), 800);
+      load();
+    } catch (e) { toast(e.message, true); }
+    finally { syncBtn.disabled = false; syncBtn.textContent = "Sincronizar últimos 30 días (batch)"; }
+  };
+  load();
 }
 
 // ---------- Arranque ----------
