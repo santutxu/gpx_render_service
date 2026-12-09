@@ -620,99 +620,158 @@ function renderUpload() {
 }
 
 
+
 async function renderRouteDetail(routeId) {
   const main = $("main"); main.replaceChildren(pageHead("Ruta", "Cargando…"));
   let route; try { route = await api(`/routes/${routeId}`); } catch (e) { main.replaceChildren(pageHead("Ruta", e.message)); return; }
   const m = route.metrics;
-  // perfil
   let profile=null; try{ profile=await api(`/routes/${routeId}/profile`); }catch{}
-  const metricsGrid = h("div", { class: "stats" },
-    h("div", { class: "card stat" }, h("small", { text: "Distancia" }), h("strong", { text: `${km(m.total_distance_m)} km` })),
-    h("div", { class: "card stat" }, h("small", { text: "Desnivel +" }), h("strong", { text: `+${num(m.elevation_gain_m)} m` })),
-    h("div", { class: "card stat" }, h("small", { text: "Desnivel -" }), h("strong", { text: `-${num(m.elevation_loss_m)} m` })),
-    h("div", { class: "card stat" }, h("small", { text: "Duración" }), h("strong", { text: duration(m.duration_s) })),
+  let points=null; try{ const txt=await (await fetch(`${API}/routes/${routeId}/gpx`,{credentials:"same-origin"})).text(); points=parseGpx(txt).points; }catch{}
+  // Hero
+  const hero = h("div",{class:"detail-hero card", style:"padding:18px 20px"},
+    h("div",{style:"display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between"},
+      h("div",{}, h("h1",{text: route.title}), h("div",{class:"meta"}, h("span",{class:"badge", text: `${km(m.total_distance_m)} km · +${num(m.elevation_gain_m)} m`}), h("span",{text: m.start_time ? dateTime(m.start_time) : dateOnly(route.created_at)}), h("span",{class: route.has_video ? "badge success" : "badge plain", text: route.has_video ? "Vídeo listo" : "Sin vídeo"}))),
+      h("div",{style:"display:flex;gap:8px;flex-wrap:wrap;align-items:center"},
+        route.has_video ? h("a",{class:"btn primary small", href:`${API}/videos/${route.last_video_id}/stream`, target:"_blank", text:"▶ Ver vídeo"}) : null,
+        h("a",{class:"btn small", href:`${API}/routes/${routeId}/gpx`, text:"Descargar GPX"}),
+        h("button",{class:"btn small ghost", text:"← Volver", onclick:()=> navigate("routes")}))
+    )
   );
-  const kv = h("table",{class:"kv-table"},
-    h("tr",{}, h("th",{text:"Distancia total"}), h("td",{text: `${km(m.total_distance_m)} km`})),
-    h("tr",{}, h("th",{text:"Desnivel positivo"}), h("td",{text: `+${num(m.elevation_gain_m)} m`})),
-    h("tr",{}, h("th",{text:"Desnivel negativo"}), h("td",{text: `-${num(m.elevation_loss_m)} m`})),
-    h("tr",{}, h("th",{text:"Altitud mín / máx"}), h("td",{text: `${num(m.min_elevation_m)} / ${num(m.max_elevation_m)} m`})),
-    h("tr",{}, h("th",{text:"Duración / Mov."}), h("td",{text: `${duration(m.duration_s)} / ${duration(m.moving_time_s)}`})),
-    h("tr",{}, h("th",{text:"Velocidad media"}), h("td",{text: `${num(m.avg_speed_kmh,1)} km/h (mov. ${num(m.avg_moving_speed_kmh,1)} km/h)`})),
-    h("tr",{}, h("th",{text:"Puntos"}), h("td",{text: num(m.point_count)})),
-    h("tr",{}, h("th",{text:"Inicio"}), h("td",{text: m.start_time ? dateTime(m.start_time) : dateOnly(route.created_at)})),
+  const kpi = h("div",{class:"mini-kpi"},
+    h("div",{class:"kpi"}, h("strong",{text: `${km(m.total_distance_m)} km`}), h("small",{text:"Distancia"})),
+    h("div",{class:"kpi"}, h("strong",{text: `+${num(m.elevation_gain_m)} m`}), h("small",{text:"Desnivel +"})),
+    h("div",{class:"kpi"}, h("strong",{text: duration(m.duration_s)}), h("small",{text:"Duración"})),
   );
-  const elevCard = h("div",{class:"elev-wrap"}, h("h3",{text:"Perfil de desnivel"}), h("div",{class:"muted", text: profile && profile.points && profile.points.length ? `${num(profile.points.length)} muestras · ${km(m.total_distance_m)} km` : "Cargando perfil…"}));
+  const kpi2 = h("div",{class:"mini-kpi"},
+    h("div",{class:"kpi"}, h("strong",{text: `${num(m.avg_speed_kmh,1)} km/h`}), h("small",{text:"Media"})),
+    h("div",{class:"kpi"}, h("strong",{text: `-${num(m.elevation_loss_m)} m`}), h("small",{text:"Desnivel -"})),
+    h("div",{class:"kpi"}, h("strong",{text: `${num(m.min_elevation_m)}–${num(m.max_elevation_m)} m`}), h("small",{text:"Altitud"})),
+  );
+  const kv = h("div",{class:"kv"},
+    h("h3",{text:"Datos de la ruta"}),
+    h("table",{class:"kv-table"},
+      h("tr",{}, h("th",{text:"Recorrido"}), h("td",{text:`${km(m.total_distance_m)} km · ${num(m.point_count)} puntos`})),
+      h("tr",{}, h("th",{text:"Tiempo"}), h("td",{text:`${duration(m.duration_s)} total · ${duration(m.moving_time_s)} en movimiento`})),
+      h("tr",{}, h("th",{text:"Ritmo"}), h("td",{text:`${num(m.avg_speed_kmh,1)} km/h media · ${num(m.avg_moving_speed_kmh,1)} km/h mov`}) ),
+      h("tr",{}, h("th",{text:"Desnivel"}), h("td",{text:`+${num(m.elevation_gain_m)} m / -${num(m.elevation_loss_m)} m`})),
+      h("tr",{}, h("th",{text:"Alturas"}), h("td",{text:`mín ${num(m.min_elevation_m)} m · máx ${num(m.max_elevation_m)} m`})),
+      h("tr",{}, h("th",{text:"Inicio"}), h("td",{text: m.start_time ? dateTime(m.start_time) : dateOnly(route.created_at)})),
+      h("tr",{}, h("th",{text:"Estado vídeo"}), h("td",{text: route.has_video ? `Creado (${route.last_video_id.slice(0,8)})` : "Pendiente"})),
+    )
+  );
+  const mapBox = h("div",{class:"map"});
+  const elevCard = h("div",{class:"elev-wrap"},
+    h("div",{style:"display:flex;justify-content:space-between;align-items:center;gap:10px"},
+      h("h3",{text:"Perfil de desnivel"}),
+      h("div",{class:"elev-stats"}, h("span",{}, "mín ", h("b",{text:`${num(m.min_elevation_m)} m`})), h("span",{}, "máx ", h("b",{text:`${num(m.max_elevation_m)} m`})), h("span",{}, "ganancia ", h("b",{text:`+${num(m.elevation_gain_m)} m`})))
+    ),
+    h("div",{class:"muted", text: profile && profile.points ? `${num(profile.points.length)} puntos · ${(m.total_distance_m/1000).toFixed(1)} km` : "Generando perfil…"})
+  );
   if(profile && profile.points && profile.points.length){
     const pts=profile.points;
-    const w=600, hh=160, pad=12;
+    const canvas = h("canvas",{width:700, height:150, class:"elev-canvas", style:"width:100%;height:150px;display:block;border-radius:10px;background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.05)"});
+    const ctx = canvas.getContext("2d");
+    // high-DPI
+    const dpr = window.devicePixelRatio||1;
+    canvas.width = 700*dpr; canvas.height = 150*dpr;
+    ctx.scale(dpr,dpr);
+    const w=700, hh=150, pad=14;
     let minE=Math.min(...pts.map(p=>p.ele)), maxE=Math.max(...pts.map(p=>p.ele));
     const range=Math.max(1, maxE-minE);
-    let d=""; pts.forEach((p,i)=>{ const x=pad + i/(pts.length-1)*(w-pad*2); const y= hh-pad - (p.ele-minE)/range*(hh-pad*2); d+= (i?"L":"M")+x+","+y+" "; });
-    const area=d+`L${pad + w-pad*2},${hh-pad} L${pad},${hh-pad} Z`;
-    const svg = h("svg",{viewBox:`0 0 ${w} ${hh}`, class:"elev-svg", role:"img"},
-      h("path",{d:area, fill:"rgba(255,92,30,.16)", stroke:"none"}),
-      h("path",{d, fill:"none", stroke:"#ff5c1e", "stroke-width":2, "stroke-linejoin":"round"}),
-      h("text",{x:pad, y:14, fill:"var(--muted)", "font-size":10, text:`${num(maxE)} m`}),
-      h("text",{x:pad, y:hh-4, fill:"var(--muted)", "font-size":10, text:`${num(minE)} m`})
-    );
-    elevCard.append(svg);
+    const xFor = i => pad + i/(pts.length-1)*(w-pad*2);
+    const yFor = ele => hh-pad - (ele-minE)/range*(hh-pad*2 - 14);
+    // area
+    ctx.beginPath();
+    pts.forEach((p,i)=>{ const x=xFor(i), y=yFor(p.ele); if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+    ctx.lineTo(w-pad, hh-pad); ctx.lineTo(pad, hh-pad); ctx.closePath();
+    ctx.fillStyle="rgba(255,92,30,.16)"; ctx.fill();
+    // line
+    ctx.beginPath();
+    pts.forEach((p,i)=>{ const x=xFor(i), y=yFor(p.ele); if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+    ctx.strokeStyle="#ff5c1e"; ctx.lineWidth=2.2; ctx.lineCap="round"; ctx.lineJoin="round"; ctx.stroke();
+    // grid
+    ctx.strokeStyle="rgba(255,255,255,.08)"; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(pad, hh-pad); ctx.lineTo(w-pad, hh-pad); ctx.stroke();
+    // labels
+    ctx.fillStyle="rgba(255,255,255,.7)"; ctx.font="700 11px system-ui"; ctx.fillText(`${num(maxE)} m`, pad, 16);
+    ctx.fillStyle="rgba(255,255,255,.45)"; ctx.fillText(`${num(minE)} m`, pad, hh-4);
+    elevCard.append(canvas);
+    // tooltip
+    let tip=null;
+    canvas.style.position="relative";
+    canvas.addEventListener("mousemove", e=>{
+      const rect=canvas.getBoundingClientRect();
+      const x=e.clientX-rect.left;
+      const idx=Math.round((x/rect.width)*(pts.length-1));
+      if(idx<0||idx>=pts.length) return;
+      const p=pts[Math.max(0,Math.min(pts.length-1, idx))];
+      if(!tip){ tip=h("div",{style:"position:absolute;left:0;top:0;background:rgba(17,24,32,.95);border:1px solid var(--line-2);padding:6px 8px;border-radius:8px;font-size:12px;pointer-events:none;box-shadow:var(--shadow)"}); canvas.parentElement.style.position="relative"; canvas.parentElement.append(tip); }
+      tip.textContent=`${(p.dist/1000).toFixed(2)} km · ${num(p.ele)} m`; tip.style.left=(x+10)+"px"; tip.style.top="18px"; tip.hidden=false;
+    });
+    canvas.addEventListener("mouseleave", ()=>{ if(tip) tip.hidden=true; });
+    elevCard._canvas = canvas;
   }
-  let points=null; try{ const txt=await (await fetch(`${API}/routes/${routeId}/gpx`,{credentials:"same-origin"})).text(); const parsed=parseGpx(txt); points=parsed.points; }catch{}
-  const mapBox = h("div", { class: "map" });
-const titleInput = h("input", { type: "text", value: route.title, maxLength: 120 });
-  // Momentos y opciones ahora aquí
-  const error = h("p", { class: "error", role: "alert" });
-  const editor = h("div", { class: "moment-editor" });
-  const list = h("div", { class: "moment-list" });
-  const momentsSection = h("fieldset", {}, h("legend", { text: "Momentos (opcional)" }), h("p", { class: "hint", text: "Haz clic en la ruta para anclar foto/clip." }), mapBox, editor, list);
-  const option = (name, value, title, text, checked) => h("label", { class: "option" }, h("input", { type: "radio", name, value, checked }), h("span", {}, h("b", { text: title }), h("small", { text })));
-  const speedOut = h("output", { text: "1×" });
-  const speed = h("input", { type: "range", min: 0.5, max: 4, step: 0.25, value: 1, "aria-label": "Velocidad", oninput: () => speedOut.textContent = `${num(Number(speed.value),2).replace(/,?0+$/, "")}×` });
-  let picked = null; const moments = [];
-  const MEDIA_TYPES = "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm";
+  const leftCol = h("div",{class:"detail-main"}, kpi, kpi2, kv, elevCard);
+  const rightCol = h("div",{class:"detail-side"}, h("div",{class:"card", style:"padding:14px;display:grid;gap:10px"}, h("h3",{text:"Mapa 2D interactivo"}), h("p",{class:"hint", text:"Arrastra, haz zoom, haz clic en la ruta para añadir momentos."}), mapBox));
+  const grid = h("div",{class:"detail-grid"}, leftCol, rightCol);
+  // Si ya hay vídeo, mostrar reproductor
+  let videoCard=null;
+  if(route.has_video && route.last_video_id){
+    videoCard = h("div",{class:"card", style:"padding:14px;display:grid;gap:10px;margin-top:14px"},
+      h("h3",{text:"Vídeo de la ruta"}),
+      h("video",{controls:true, preload:"metadata", playsInline:true, src:`${API}/videos/${route.last_video_id}/stream`, style:"width:100%;border-radius:12px;background:#000;max-height:420px"}),
+      h("div",{style:"display:flex;gap:8px;flex-wrap:wrap"},
+        h("a",{class:"btn small primary", href:`${API}/videos/${route.last_video_id}/stream`, target:"_blank", text:"Abrir vídeo"}),
+        h("a",{class:"btn small", href:`${API}/videos/${route.last_video_id}/download`, text:"Descargar MP4"})
+      )
+    );
+  }
+
+  // --- Crear vídeo (oculto hasta primer clic) ---
+  const titleInput = h("input",{type:"text", value: route.title, maxLength:120});
+  const error = h("p",{class:"error", role:"alert"});
+  const editor = h("div",{class:"moment-editor"});
+  const list = h("div",{class:"moment-list"});
+  const momentsSection = h("fieldset",{}, h("legend",{text:"Momentos (opcional)"}), h("p",{class:"hint", text:"Haz clic sobre la ruta en el punto donde ocurrió el momento."}), editor, list);
+  const option = (name,value,title,txt,checked)=> h("label",{class:"option"}, h("input",{type:"radio", name, value, checked}), h("span",{}, h("b",{text:title}), h("small",{text:txt})));
+  const speedOut=h("output",{text:"1×"});
+  const speed=h("input",{type:"range", min:0.5, max:4, step:0.25, value:1, "aria-label":"Velocidad", oninput:()=> speedOut.textContent=`${num(Number(speed.value),2).replace(/,?0+$/,"")}×`});
+  let picked=null; const moments=[]; const MEDIA_TYPES="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm";
   const kmAt = idx => points ? num(points[idx].d / 1000, 1) : "—";
-  function drawMoments() { moments.sort((a,b)=>a.index-b.index); if (activeMap) activeMap.setMarkers(moments.map(m=>m.index)); list.replaceChildren(...moments.map((mm,i)=> h("div", { class: "moment" }, h("span", { class: "moment-n", text: String(i+1) }), mm.file.type.startsWith("image/") ? h("img", { src: mm.url, alt: "" }) : h("span", { class: "moment-clip", text: "Clip" }), h("div", {}, h("strong", { text: mm.caption || mm.file.name }), h("small", { text: `km ${kmAt(mm.index)} · ${num(mm.file.size/1e6,1)} MB` })), h("button", { class: "btn small danger", type: "button", text: "Quitar", onclick: ()=>{ URL.revokeObjectURL(mm.url); moments.splice(moments.indexOf(mm),1); drawMoments(); }}))));}
+  function drawMoments(){ moments.sort((a,b)=>a.index-b.index); if(activeMap) activeMap.setMarkers(moments.map(m=>m.index)); list.replaceChildren(...moments.map((mm,i)=> h("div",{class:"moment"}, h("span",{class:"moment-n", text:String(i+1)}), mm.file.type.startsWith("image/")? h("img",{src:mm.url, alt:""}) : h("span",{class:"moment-clip", text:"Clip"}), h("div",{}, h("strong",{text:mm.caption||mm.file.name}), h("small",{text:`km ${kmAt(mm.index)} · ${num(mm.file.size/1e6,1)} MB`})), h("button",{class:"btn small danger", type:"button", text:"Quitar", onclick:()=>{ URL.revokeObjectURL(mm.url); moments.splice(moments.indexOf(mm),1); drawMoments(); }}))));}
   function closeEditor(){ picked=null; editor.replaceChildren(); if(activeMap) activeMap.setPending(null); }
-  function openEditor(idx){ if(moments.length>=state.maxMoments) return toast(`Máx ${state.maxMoments} momentos`,true); picked=idx; if(activeMap) activeMap.setPending(idx); const media=h("input",{type:"file",accept:MEDIA_TYPES}); const caption=h("input",{maxLength:80, placeholder:"Pie opcional"}); const prob=h("p",{class:"error"}); editor.replaceChildren(h("div",{class:"card moment-form"}, h("strong",{text:`Momento en km ${kmAt(idx)}`}), h("label",{text:"Foto o clip"}, media), h("label",{text:"Pie"}, caption), prob, h("div",{class:"row"}, h("button",{class:"btn primary small", type:"button", text:"Añadir", onclick:()=>{ const f=media.files[0]; if(!f) return prob.textContent="Elige archivo"; if(!/^(image\/(jpeg|png|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return prob.textContent="Formato no admitido"; if(f.size>100*1024*1024) return prob.textContent=">100 MB"; moments.push({index:idx,file:f,caption:caption.value.trim(),url:URL.createObjectURL(f)}); closeEditor(); drawMoments(); }}), h("button",{class:"btn small", type:"button", text:"Cancelar", onclick: closeEditor})))); }
-  // activar mapa
-  setTimeout(()=>{ if(points && mapBox) { if(activeMap){ activeMap.destroy(); activeMap=null; } activeMap=createRouteMap(mapBox, points, openEditor); } }, 50);
-  const submit = h("button", { class: "btn primary", type: "submit", text: "Crear vídeo" });
-  const form = h("form", { class: "form", novalidate: true, onsubmit: async e=>{
+  function openEditor(idx){ if(moments.length>=state.maxMoments) return toast(`Máx ${state.maxMoments} momentos`,true); picked=idx; if(activeMap) activeMap.setPending(idx); const media=h("input",{type:"file",accept:MEDIA_TYPES}); const caption=h("input",{maxLength:80, placeholder:"Pie opcional"}); const prob=h("p",{class:"error"}); editor.replaceChildren(h("div",{class:"card moment-form"}, h("strong",{text:`Momento en km ${kmAt(idx)}`}), h("label",{text:"Foto o clip"}, media), h("label",{text:"Pie"}, caption), prob, h("div",{class:"row"}, h("button",{class:"btn primary small", type:"button", text:"Añadir", onclick:()=>{ const f=media.files[0]; if(!f) return prob.textContent="Elige archivo"; if(!/^(image\/(jpeg|png|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return prob.textContent="Formato no admitido"; if(f.size>100*1024*1024) return prob.textContent=">100 MB"; moments.push({index:idx,file:f,caption:caption.value.trim(),url:URL.createObjectURL(f)}); closeEditor(); drawMoments(); }}), h("button",{class:"btn small", type:"button", text:"Cancelar", onclick:closeEditor})))); }
+  setTimeout(()=>{ if(points && mapBox){ if(activeMap){ activeMap.destroy(); activeMap=null; } activeMap=createRouteMap(mapBox, points, openEditor); } }, 80);
+  const submit=h("button",{class:"btn primary", type:"submit", text:"Crear vídeo"});
+  const form=h("form",{class:"form", novalidate:true, hidden:true, onsubmit: async e=>{
     e.preventDefault();
-    const data=new FormData();
-    const t=titleInput.value.trim(); if(t) data.set("title", t);
+    const data=new FormData(); const t=titleInput.value.trim(); if(t) data.set("title",t);
     data.set("camera_style", form.elements.camera_style.value);
     data.set("resolution", form.elements.resolution.value);
     data.set("orientation", form.elements.orientation.value);
     data.set("animation_speed", speed.value);
-    if(moments.length && points){ const routeParsed = {points, total: points[points.length-1].d}; data.set("moments", JSON.stringify(moments.map((mm,i)=>{ const p=points[mm.index]; return {lat:p.lat, lon:p.lon, position: routeParsed.total? p.d/routeParsed.total:0, caption: mm.caption, file_index:i}}))); moments.forEach(mm=> data.append("moment_files", mm.file, mm.file.name)); }
+    if(moments.length && points){ const tot=points[points.length-1].d; data.set("moments", JSON.stringify(moments.map((mm,i)=>{ const p=points[mm.index]; return {lat:p.lat, lon:p.lon, position: tot? p.d/tot:0, caption:mm.caption, file_index:i}}))); moments.forEach(mm=> data.append("moment_files", mm.file, mm.file.name)); }
     submit.disabled=true; submit.textContent="Creando vídeo…"; error.textContent="";
-    try{ const job=await api(`/routes/${routeId}/render`, {method:"POST", body:data}); toast("Vídeo en cola"); navigate("routes"); } catch(err){ error.textContent=err.message; submit.disabled=false; submit.textContent="Crear vídeo"; }
+    try{ await api(`/routes/${routeId}/render`,{method:"POST", body:data}); toast("Vídeo en cola"); navigate("routes"); }catch(err){ error.textContent=err.message; submit.disabled=false; submit.textContent="Crear vídeo"; }
   }},
-    h("fieldset", {}, h("legend", {text:"Título del vídeo"}), h("label",{text:"Título"}, titleInput)),
+    h("fieldset",{}, h("legend",{text:"Título del vídeo"}), h("label",{text:"Título"}, titleInput)),
     momentsSection,
-    h("fieldset", {}, h("legend",{text:"Cámara"}), h("div",{class:"options"}, option("camera_style","follow","Seguimiento","Detrás",true), option("camera_style","orbit","Órbita","Gira"), option("camera_style","overhead","Cenital","Arriba"))),
-    h("fieldset", {}, h("legend",{text:"Formato"}), h("div",{class:"options"}, option("orientation","horizontal","Horizontal 16:9","YouTube",true), option("orientation","vertical","Vertical 9:16","Reels/TikTok"))),
-    h("fieldset", {}, h("legend",{text:"Resolución"}), h("div",{class:"options"}, option("resolution","1080p","1080p","Máxima",true), option("resolution","720p","720p","Ligero"))),
-    h("fieldset", {}, h("legend",{text:"Velocidad"}), h("div",{class:"range-row"}, speed, speedOut)),
+    h("fieldset",{}, h("legend",{text:"Cámara"}), h("div",{class:"options"}, option("camera_style","follow","Seguimiento","Detrás",true), option("camera_style","orbit","Órbita","Gira"), option("camera_style","overhead","Cenital","Arriba"))),
+    h("fieldset",{}, h("legend",{text:"Formato"}), h("div",{class:"options"}, option("orientation","horizontal","Horizontal 16:9","YouTube",true), option("orientation","vertical","Vertical 9:16","Reels/TikTok"))),
+    h("fieldset",{}, h("legend",{text:"Resolución"}), h("div",{class:"options"}, option("resolution","1080p","1080p","Máxima",true), option("resolution","720p","720p","Ligero"))),
+    h("fieldset",{}, h("legend",{text:"Velocidad"}), h("div",{class:"range-row"}, speed, speedOut)),
     error, h("div",{}, submit)
   );
-  const formWrap = h("div",{class:"card", style:"padding:16px;display:grid;gap:16px"});
-  form.hidden = true;
+  const formWrap=h("div",{class:"card", style:"padding:16px;display:grid;gap:16px;margin-top:16px"}, form);
   let revealed=false;
-  const showBtn = h("button",{class:"btn primary", text:"Crear vídeo", type:"button", onclick:()=>{
-    if(!revealed){ form.hidden=false; revealed=true; showBtn.textContent="Crear vídeo — confirmar"; showBtn.classList.remove("primary"); showBtn.classList.add("primary"); form.scrollIntoView({behavior:"smooth", block:"start"}); setTimeout(()=>{ if(activeMap){ activeMap.destroy(); activeMap=null; } if(points) activeMap=createRouteMap(mapBox, points, openEditor); }, 50); }
+  const showBtn=h("button",{class:"btn primary", text:"Crear vídeo", type:"button", onclick:()=>{
+    if(!revealed){ form.hidden=false; revealed=true; showBtn.textContent="Crear vídeo — confirmar"; formWrap.scrollIntoView({behavior:"smooth"}); setTimeout(()=>{ if(points && mapBox && activeMap){ activeMap.destroy(); activeMap=null; activeMap=createRouteMap(mapBox, points, openEditor); }}, 50); }
     else { form.requestSubmit(); }
   }});
-  formWrap.append(showBtn, form);
-  const detailLeft = h("div",{class:"detail-main"}, kv, elevCard);
-  main.replaceChildren(pageHead(route.title, `Creada el ${dateOnly(route.created_at)} · ${route.has_video ? "Con vídeo" : "Sin vídeo aún"}`), metricsGrid, detailLeft, formWrap);
-  // volver
-  const back = h("button", { class: "btn small", text: "← Volver a Rutas", onclick: ()=> navigate("routes") });
-  main.prepend(back);
+  formWrap.prepend(h("div",{style:"display:flex;justify-content:space-between;align-items:center;gap:10px"}, h("h3",{text:"Crear vídeo"}), showBtn));
+  if(videoCard) main.replaceChildren(hero, kpi, grid, videoCard, formWrap);
+  else main.replaceChildren(hero, kpi, grid, formWrap);
+  const back=h("button",{class:"btn small", text:"← Volver a Rutas", onclick:()=> navigate("routes")}); main.prepend(back);
 }
-
 // ---------- Usuarios (administración) ----------
 function promptDialog(title, text, { type = "password", okLabel = "Guardar", minLength = 0 } = {}) {
   const dialog = $("prompt"), field = $("prompt-input");

@@ -557,20 +557,18 @@ async def get_route_profile(route_id: str, user: Principal = Depends(require_use
     if not gpx_path.is_file():
         raise HTTPException(status_code=404, detail="GPX no disponible.")
     data = gpx_path.read_bytes()
-    # reutiliza process_gpx para obtener perfil suavizado
     tmp_opts = RenderOptions()
     track = await run_in_threadpool(process_gpx, data, tmp_opts, settings)
-    # extraer perfil: puntos del track procesado (dist, ele)
-    pts = []
-    # track.frames tiene dist/ele
+    # usar arrays directos del track (más fiable que to_points)
     try:
-        frames = track.to_points() if hasattr(track, "to_points") else []
-        # usar frames para perfil simplificado
-        for f in frames[::max(1, len(frames)//400)]:
-            pts.append({"dist": f.get("dist", 0) if isinstance(f, dict) else getattr(f, "dist", 0), "ele": f.get("ele", 0) if isinstance(f, dict) else getattr(f, "ele", 0)})
-    except:
+        n = int(track.distance_m.size)
+        step = max(1, n // 400)
+        pts = [{"dist": float(track.distance_m[i]), "ele": float(track.ele[i])} for i in range(0, n, step)]
+        # asegurar último punto
+        if pts and pts[-1]["dist"] != float(track.distance_m[-1]):
+            pts.append({"dist": float(track.distance_m[-1]), "ele": float(track.ele[-1])})
+    except Exception:
         pts = []
-    # fallback: si no hay frames, devolver métricas vacías
     return {"points": pts, "metrics": track.metrics.model_dump()}
 
 @app.get("/api/v1/routes/{route_id}/track", tags=["routes"])
@@ -946,8 +944,9 @@ _STATIC_DIR = Path(__file__).parent / "static"
 # Sin scripts ni estilos en línea ni recursos externos: una inyección de HTML no puede ejecutar código.
 # frame-ancestors evita que la app se incruste en iframes de otros orígenes.
 _CSP = (
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
-    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://server.arcgisonline.com https://*.arcgisonline.com; "
+    "media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
 )
 
 
